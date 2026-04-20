@@ -1,0 +1,40 @@
+{
+  "name": "@pi-email-bridge/paperclip-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/worker.js",
+  "types": "./dist/worker.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/worker.js",
+      "types": "./dist/worker.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc && node -e \"require('fs').copyFileSync('manifest.json','dist/manifest.json')\"",
+    "test": "node --experimental-vm-modules node_modules/.bin/jest",
+    "lint": "eslint src",
+    "lint:fix": "eslint src --fix",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@pi-email-bridge/pi-extension": "workspace:*",
+    "@pi-email-bridge/shared": "workspace:*",
+    "@sinclair/typebox": "^0.32.0"
+  },
+  "devDependencies": {
+    "@jest/globals": "^29.0.0",
+    "@types/jest": "^29.5.0",
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.0.0",
+    "jest": "^29.0.0",
+    "react": "^18.0.0",
+    "ts-jest": "^29.0.0",
+    "typescript": "^5.4.0"
+  },
+  "peerDependencies": {
+    "react": "^18.0.0"
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "id": "pi-paperclip-email-bridge",
+  "name": "Unified Email Bridge",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "capabilities": [
+    "agent_tools",
+    "event_handlers",
+    "http.outbound:graph.microsoft.com",
+    "http.outbound:www.googleapis.com",
+    "storage.encrypted:keytar"
+  ],
+  "entryPoint": "./dist/worker.js",
+  "permissions": {
+    "http": {
+      "outbound": [
+        "https://graph.microsoft.com/*",
+        "https://login.microsoftonline.com/*",
+        "https://www.googleapis.com/*",
+        "https://oauth2.googleapis.com/*"
+      ]
+    },
+    "storage": { "encrypted": ["keytar"] }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "accounts": { "type": "array", "items": { "type": "object" } },
+        "defaultAccount": { "type": "string" }
+      },
+      "required": ["accounts", "defaultAccount"]
+    }
+  }
+}

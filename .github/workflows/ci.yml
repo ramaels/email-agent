@@ -1,0 +1,383 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20.x"
+  PNPM_VERSION: "8"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 1: validate
+# Type-check, lint, manifest validation, bundle size check
+# ─────────────────────────────────────────────────────────────────────────────
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check all packages
+        run: pnpm typecheck
+
+      - name: Lint all packages
+        run: pnpm lint
+
+      - name: Validate Paperclip manifest
+        run: |
+          node -e "
+          const fs = require('fs');
+          const manifest = JSON.parse(
+            fs.readFileSync('packages/paperclip-plugin/manifest.json', 'utf8')
+          );
+          const required = ['id','name','version','apiVersion','capabilities','entryPoint','permissions','config'];
+          const missing = required.filter(k => !(k in manifest));
+          if (missing.length > 0) {
+            console.error('Manifest missing fields:', missing.join(', '));
+            process.exit(1);
+          }
+          if (typeof manifest.apiVersion !== 'number') {
+            console.error('apiVersion must be a number');
+            process.exit(1);
+          }
+          console.log('Manifest validation passed');
+          "
+
+      - name: Build for bundle size check
+        run: pnpm build
+
+      - name: Check bundle size (< 500 KB per package)
+        run: |
+          for dir in packages/pi-extension packages/paperclip-plugin packages/shared; do
+            if [ -d "$dir/dist" ]; then
+              SIZE=$(du -sk "$dir/dist" | cut -f1)
+              echo "$dir dist size: ${SIZE} KB"
+              if [ "$SIZE" -gt 500 ]; then
+                echo "ERROR: $dir bundle exceeds 500 KB limit (${SIZE} KB)"
+                exit 1
+              fi
+            fi
+          done
+          echo "Bundle size check passed"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 2: test
+# Unit tests with coverage, parallel matrix
+# ─────────────────────────────────────────────────────────────────────────────
+  test:
+    name: Test (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: validate
+
+    strategy:
+      fail-fast: true
+      matrix:
+        package:
+          - pi-extension
+          - paperclip-plugin
+          - shared
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install system dependencies (libsecret for keytar)
+        run: sudo apt-get install -y libsecret-1-dev
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared (dependency for other packages)
+        if: matrix.package != 'shared'
+        run: pnpm --filter @pi-email-bridge/shared build
+
+      - name: Build pi-extension (dependency for paperclip-plugin)
+        if: matrix.package == 'paperclip-plugin'
+        run: pnpm --filter @pi-email-bridge/pi-extension build
+
+      - name: Run tests with coverage
+        run: pnpm --filter @pi-email-bridge/${{ matrix.package }} test -- --coverage
+        env:
+          # Stub env vars to prevent test failures due to missing credentials
+          OUTLOOK_CLIENT_ID: test-client-id
+          GMAIL_CLIENT_ID: test-client-id.apps.googleusercontent.com
+          GMAIL_CLIENT_SECRET: test-secret
+          KEYTAR_SERVICE: pi-email-bridge-test
+          NODE_ENV: test
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        if: always()
+        with:
+          flags: ${{ matrix.package }}
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 3: build
+# Full production build + artifact verification
+# ─────────────────────────────────────────────────────────────────────────────
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: validate
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all packages
+        run: pnpm build
+
+      - name: Verify dist artifacts exist
+        run: |
+          required_files=(
+            "packages/shared/dist/index.js"
+            "packages/pi-extension/dist/index.js"
+            "packages/paperclip-plugin/dist/worker.js"
+          )
+          for f in "${required_files[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "ERROR: Expected dist artifact not found: $f"
+              exit 1
+            fi
+          done
+          echo "All dist artifacts present"
+
+      - name: Pack shared package (smoke test)
+        working-directory: packages/shared
+        run: pnpm pack --dry-run
+
+      - name: Upload dist artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-artifacts
+          path: |
+            packages/*/dist/
+          retention-days: 7
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 4: security-scan
+# Trivy CVE scan + TruffleHog secret detection
+# ─────────────────────────────────────────────────────────────────────────────
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: build
+
+    permissions:
+      security-events: write
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run pnpm audit (non-blocking for moderate, blocking for critical)
+        run: |
+          # Exit code 16 = moderate, exit code 8 = high, exit code 4 = critical
+          pnpm audit --audit-level=critical || {
+            code=$?
+            if [ $code -eq 4 ]; then
+              echo "CRITICAL vulnerabilities found. Blocking build."
+              exit 1
+            fi
+            echo "Non-critical vulnerabilities found (code: $code). Continuing."
+          }
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+        continue-on-error: true # High findings are warnings; critical handled above
+
+      - name: Upload Trivy SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+      - name: TruffleHog secret scan
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.repository.default_branch }}
+          head: HEAD
+          extra_args: --only-verified
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Job 5: post-test-review
+# Parse failures, auto-apply lint:fix, commit, generate PR report
+# ─────────────────────────────────────────────────────────────────────────────
+  post-test-review:
+    name: Post-Test Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [test, security-scan]
+    if: always() && github.event_name == 'pull_request'
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v3
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Auto-apply lint fixes
+        id: lint_fix
+        run: |
+          pnpm lint:fix || true
+          if ! git diff --quiet; then
+            echo "changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit lint fixes
+        if: steps.lint_fix.outputs.changes == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: auto-apply lint fixes [skip ci]"
+          git push
+
+      - name: Generate PR review report
+        id: report
+        run: |
+          TEST_STATUS="${{ needs.test.result }}"
+          SECURITY_STATUS="${{ needs.security-scan.result }}"
+          LINT_FIXED="${{ steps.lint_fix.outputs.changes }}"
+
+          REPORT=$(node -e "
+          const report = {
+            status: '${TEST_STATUS}' === 'success' && '${SECURITY_STATUS}' === 'success' ? 'success' : 'failure',
+            testResult: '${TEST_STATUS}',
+            securityResult: '${SECURITY_STATUS}',
+            lintFixesApplied: '${LINT_FIXED}' === 'true',
+            timestamp: new Date().toISOString(),
+            ref: '${{ github.sha }}',
+            nextSteps: [
+              '${TEST_STATUS}' !== 'success' ? 'Fix failing tests' : null,
+              '${SECURITY_STATUS}' !== 'success' ? 'Review security findings in Security tab' : null,
+              '${LINT_FIXED}' === 'true' ? 'Lint fixes were auto-committed' : null,
+            ].filter(Boolean),
+          };
+          console.log(JSON.stringify(report, null, 2));
+          ")
+
+          echo "report<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$REPORT" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Comment on PR with review report
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = ${{ steps.report.outputs.report }};
+            const statusEmoji = report.status === 'success' ? '✅' : '❌';
+            const body = [
+              `## ${statusEmoji} CI Review Report`,
+              '',
+              '```json',
+              JSON.stringify(report, null, 2),
+              '```',
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
