@@ -2,3 +2,43 @@
 
 #Ignore vscode AI rules
 .github/instructions/codacy.instructions.md
+
+# Node
+node_modules/
+dist/
+build/
+.next/
+out/
+
+# Env & secrets (NEVER commit)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+!.vscode/extensions.json
+.idea/
+
+# Coverage
+coverage/
+.nyc_output/
+
+# Cache
+.cache/
+.turbo/
+*.tsbuildinfo
+
+# Pnpm
+!pnpm-lock.yaml
